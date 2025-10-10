@@ -48,6 +48,7 @@ class SonnetLinear(nn.Module):
     """
     super(SonnetLinear, self).__init__()
     self._activate_relu = activate_relu
+    self.device = torch.device("cuda")
     stddev = 1.0 / math.sqrt(in_size)
     mean = 0
     lower = (-2 * stddev - mean) / stddev
@@ -119,6 +120,7 @@ class DQN(rl_agent.AbstractAgent):
                hidden_layers_sizes=128,
                replay_buffer_capacity=10000,
                batch_size=128,
+               device=torch.device('cuda'),
                replay_buffer_class=ReplayBuffer,
                learning_rate=0.01,
                update_target_network_every=1000,
@@ -142,6 +144,7 @@ class DQN(rl_agent.AbstractAgent):
       hidden_layers_sizes = [hidden_layers_sizes]
     self._layer_sizes = hidden_layers_sizes
     self._batch_size = batch_size
+    self.device = device
     self._update_target_network_every = update_target_network_every
     self._learn_every = learn_every
     self._min_buffer_size_to_learn = min_buffer_size_to_learn
@@ -166,10 +169,10 @@ class DQN(rl_agent.AbstractAgent):
 
     # Create the Q-network instances
     self._q_network = MLP(state_representation_size, self._layer_sizes,
-                          num_actions)
+                          num_actions).to(self.device)
 
     self._target_q_network = MLP(state_representation_size, self._layer_sizes,
-                                 num_actions)
+                                 num_actions).to(self.device)
 
     if loss_str == "mse":
       self.loss_class = F.mse_loss
@@ -280,7 +283,7 @@ class DQN(rl_agent.AbstractAgent):
       action = np.random.choice(legal_actions)
       probs[legal_actions] = 1.0 / len(legal_actions)
     else:
-      info_state = torch.Tensor(np.reshape(info_state, [1, -1]))
+      info_state = torch.Tensor(np.reshape(info_state, [1, -1])).to(self.device)
       q_values = self._q_network(info_state).detach()[0]
       legal_q_values = q_values[legal_actions]
       action = legal_actions[torch.argmax(legal_q_values)]
@@ -312,13 +315,13 @@ class DQN(rl_agent.AbstractAgent):
       return None
 
     transitions = self._replay_buffer.sample(self._batch_size)
-    info_states = torch.Tensor([t.info_state for t in transitions])
-    actions = torch.LongTensor([t.action for t in transitions])
-    rewards = torch.Tensor([t.reward for t in transitions])
-    next_info_states = torch.Tensor([t.next_info_state for t in transitions])
-    are_final_steps = torch.Tensor([t.is_final_step for t in transitions])
+    info_states = torch.Tensor([t.info_state for t in transitions]).to(self.device)
+    actions = torch.LongTensor([t.action for t in transitions]).to(self.device)
+    rewards = torch.Tensor([t.reward for t in transitions]).to(self.device)
+    next_info_states = torch.Tensor([t.next_info_state for t in transitions]).to(self.device)
+    are_final_steps = torch.Tensor([t.is_final_step for t in transitions]).to(self.device)
     legal_actions_mask = torch.Tensor(
-        np.array([t.legal_actions_mask for t in transitions]))
+        np.array([t.legal_actions_mask for t in transitions])).to(self.device)
 
     self._q_values = self._q_network(info_states)
     self._target_q_values = self._target_q_network(next_info_states).detach()
@@ -332,7 +335,7 @@ class DQN(rl_agent.AbstractAgent):
     target = (
         rewards + (1 - are_final_steps) * self._discount_factor * max_next_q)
     action_indices = torch.stack([
-        torch.arange(self._q_values.shape[0], dtype=torch.long), actions
+        torch.arange(self._q_values.shape[0], dtype=torch.long).to(self.device), actions
     ],
                                  dim=0)
     predictions = self._q_values[list(action_indices)]
@@ -396,9 +399,9 @@ class DQN(rl_agent.AbstractAgent):
     if copy_weights:
       with torch.no_grad():
         for q_model in q_network.model:
-          q_model.weight *= (1 + sigma * torch.randn(q_model.weight.shape))
+          q_model.weight *= (1 + sigma * torch.randn(q_model.weight.shape).to(q_model.weight.device))
         for tq_model in target_q_network.model:
-          tq_model.weight *= (1 + sigma * torch.randn(tq_model.weight.shape))
+          tq_model.weight *= (1 + sigma * torch.randn(tq_model.weight.shape).to(q_model.weight.device))
     return copied_object
 
   def save(self, data_path, optimizer_data_path=None):
@@ -427,7 +430,7 @@ class DQN(rl_agent.AbstractAgent):
         relative or absolute but the filename should be included. For example:
         optimizer.pt or /path/to/optimizer.pt
     """
-    self._q_network = torch.load(data_path)
-    self._target_q_network = torch.load(data_path)
+    self._q_network = torch.load(data_path).to(self.device)
+    self._target_q_network = torch.load(data_path).to(self.device)
     if optimizer_data_path is not None:
       self._optimizer = torch.load(optimizer_data_path)
